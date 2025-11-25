@@ -1,11 +1,15 @@
-import { Component, EventEmitter, inject, OnInit, Output } from '@angular/core';
+import { Component, ElementRef, EventEmitter, inject, OnInit, Output, ViewChild } from '@angular/core';
 import { debounceTime, distinctUntilChanged, Subject } from 'rxjs';
-import { CommonModule } from '@angular/common';
+
 import { FormsModule } from '@angular/forms';
+import { TranslateModule } from '@ngx-translate/core';
 import { ActiveService } from '../../services/active.service';
 import { User } from '../../../../shared/models/user.model';
 import { SearchEntity } from '../../models/searchEntity.model';
-import { Template, TemplateBase } from '../../models/active.models';
+import { TemplateBase } from '../../../../shared/models/template.model';
+import { ModalComponent } from '../../../../shared/components/modal/modal.component';
+import { CommonModule } from '@angular/common';
+
 
 // Extend the SearchEntity type for users to include sessionId and hasMore
 interface UserSearchEntity<T> extends SearchEntity<T> {
@@ -23,15 +27,24 @@ type SearchType = 'student' | 'teacher' | 'template';
 @Component({
   selector: 'app-active-questionnaire-builder',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, TranslateModule, ModalComponent],
   templateUrl: './active-builder.component.html',
   styleUrls: ['./active-builder.component.css']
 })
 export class ActiveBuilderComponent implements OnInit {
   private activeService = inject(ActiveService);
+  public groupName: string = '';
+  public isAnonymousMode = false;
+  public groupNameError: string = '';
+  public studentError: string = '';
+  public teacherError: string = '';
+  public templateError: string = '';
+  public showStudentResults = false;
+  public showTeacherResults = false;
+  public showTemplateResults = false;
 
   public student: UserSearchEntity<User> = {
-    selected: null,
+    selected: [],
     searchInput: '',
     searchResults: [],
     page: 1,
@@ -44,7 +57,7 @@ export class ActiveBuilderComponent implements OnInit {
   };
 
   public teacher: UserSearchEntity<User> = {
-    selected: null,
+    selected: [],
     searchInput: '',
     searchResults: [],
     page: 1,
@@ -57,7 +70,7 @@ export class ActiveBuilderComponent implements OnInit {
   };
 
   public template: TemplateSearchEntity = {
-    selected: null,
+    selected: [],
     searchInput: '',
     searchResults: [],
     page: 1,
@@ -68,10 +81,41 @@ export class ActiveBuilderComponent implements OnInit {
     queryCursor: undefined
   };
 
+    @ViewChild("studentSearchArea", { static: false })
+    studentSearchArea!: ElementRef;
+    @ViewChild("teacherSearchArea", { static: false })
+    teacherSearchArea!: ElementRef;
+    @ViewChild("templateSearchArea", { static: false })
+    templateSearchArea!: ElementRef;
+
   // Set the page size (10 results per search)
   searchAmount = 10;
 
+   // Confirmation modal state
+  public showConfirmationModal = false;
+  public confirmationTitle = '';
+  public confirmationText = '';
+  public confirmationConfirmText = '';
+  public confirmationCancelText = '';
+
   @Output() backToListEvent = new EventEmitter<void>();
+
+
+private handleDocumentClick = (event: MouseEvent) => {
+  const studentArea = this.studentSearchArea?.nativeElement;
+  const teacherArea  = this.teacherSearchArea?.nativeElement;
+  const templateArea = this.templateSearchArea?.nativeElement;
+
+  if (studentArea && !studentArea.contains(event.target as Node)) {
+    this.showStudentResults = false;
+  }
+  if (teacherArea && !teacherArea.contains(event.target as Node)) {
+    this.showTeacherResults = false;
+  }
+  if (templateArea && !templateArea.contains(event.target as Node)) {
+    this.showTemplateResults = false;
+  }
+};
 
   ngOnInit(): void {
     // Subscribe to debounced search subjects.
@@ -92,8 +136,13 @@ export class ActiveBuilderComponent implements OnInit {
       .subscribe((term) => {
         this.fetch('template', term);
       });
+
+  document.addEventListener("mousedown", this.handleDocumentClick, true);
   }
 
+  ngOnDestroy(): void {
+  document.removeEventListener("mousedown", this.handleDocumentClick, true);
+  }
   // Returns the proper state based on the entity.
   private getState(entity: SearchType): SearchEntity<any> {
     if (entity === 'student') {
@@ -157,46 +206,154 @@ export class ActiveBuilderComponent implements OnInit {
     }
   }
 
+
+
   onInputChange(entity: SearchType, value: string): void {
     const state = this.getState(entity);
     state.searchInput = value;
     state.searchSubject.next(value);
   }
 
-  select(entity: SearchType, item: any): void {
-    const state = this.getState(entity);
-    state.selected = item;
-    state.searchInput = ''; // Clear input.
-    state.searchResults = []; // Clear search results.
+  // Add or remove user from selected array
+select(entity: SearchType, item: any): void {
+  const state = this.getState(entity);
+  if (!Array.isArray(state.selected)) {
+    state.selected = [];
+  }
+  
+   const idx = state.selected.findIndex((u: any) => u.id === item.id);
+    
+    if (idx === -1) {
+      // Adding new item
+      if (entity === 'teacher' || entity === 'template') {
+        // For teacher and template, only allow one selection - replace existing
+        state.selected = [item];
+      } else {
+        // For students, allow multiple selections
+        state.selected.push(item);
+      }
+    } else {
+      // Removing existing item (deselecting)
+      state.selected.splice(idx, 1);
+    }
+    
+    // Clear search input and hide search results
+    state.searchInput = '';
+    
+    // Hide search results dropdown based on entity type
+    if (entity === 'student') {
+      this.showStudentResults = false;
+    } else if (entity === 'teacher') {
+      this.showTeacherResults = false;
+    } else if (entity === 'template') {
+      this.showTemplateResults = false;
+    }
+  }
+  
+    clearSelected(entity: SearchType): void {
+      const state = this.getState(entity);
+      state.selected = [];
+    }
+
+     /** Show confirmation modal before creating questionnaire */
+  showCreateConfirmation(): void {
+    if (this.isAnonymousMode) {
+      this.confirmationTitle = 'ACTIVE_BUILDER.CONFIRM_ANONYMOUS_TITLE';
+      this.confirmationText = 'ACTIVE_BUILDER.CONFIRM_ANONYMOUS_MESSAGE';
+    } else {
+      this.confirmationTitle = 'ACTIVE_BUILDER.CONFIRM_EVALUATION_TITLE';
+      this.confirmationText = 'ACTIVE_BUILDER.CONFIRM_EVALUATION_MESSAGE';
+    }
+    this.confirmationConfirmText = 'ACTIVE_BUILDER.CONFIRM_YES';
+    this.confirmationCancelText = 'ACTIVE_BUILDER.CONFIRM_NO';
+    this.showConfirmationModal = true;
   }
 
-  clearSelected(entity: SearchType): void {
-    const state = this.getState(entity);
-    state.selected = null;
+  /** Handle confirmation modal confirm action */
+  onConfirmCreate(): void {
+    this.showConfirmationModal = false;
+    this.createActiveQuestionnaire();
   }
 
-  createActiveQuestionnaire(): void {
-    if (
-      !this.student.selected ||
-      !this.teacher.selected ||
-      !this.template.selected ||
-      !this.template.selected.id
-    ) {
-      console.error('Missing required selections for Active Questionnaire.');
+  /** Handle confirmation modal cancel action */
+  onCancelCreate(): void {
+    this.showConfirmationModal = false;
+  }
+  
+    createActiveQuestionnaire(): void {
+    if (this.isAnonymousMode) {
+      // Anonymous mode: only participants and template
+      if (
+        !Array.isArray(this.student.selected) || this.student.selected.length === 0 ||
+        !Array.isArray(this.template.selected) || this.template.selected.length === 0 ||
+        !this.template.selected[0].id
+      ) {
+        console.error('Missing required selections for Anonymous Questionnaire.');
+        return;
+      }
+      const payload = {
+        participantIds: this.student.selected.map(s => s.id),
+        templateId: this.template.selected[0].id
+      };
+      this.activeService.createAnonymousQuestionnaireGroup(payload).subscribe(() => {
+        alert('Anonymt spørgeskema oprettet!');
+        this.backToListEvent.emit();
+      });
       return;
     }
 
-    const newQuestionnaire = {
-      studentId: this.student.selected.id,
-      teacherId: this.teacher.selected.id,
-      templateId: this.template.selected.id,
-    };
+    this.groupNameError = '';
+  this.studentError = '';
+  this.teacherError = '';
+  this.templateError = '';
 
-    this.activeService.createActiveQuestionnaire(newQuestionnaire).subscribe(() => {
-      alert('Active Questionnaire Created Successfully!');
+  let hasError = false;
+
+  // Normal mode: students, teachers, template, group name
+  if (!Array.isArray(this.student.selected) || this.student.selected.length === 0) {
+    this.studentError = 'Du skal vælge mindst én elev.';
+    hasError = true;
+  }
+  if (!Array.isArray(this.teacher.selected) || this.teacher.selected.length === 0) {
+    this.teacherError = 'Du skal vælge en lærer.';
+    hasError = true;
+  }
+  if (this.teacher.selected.length > 1) {
+    this.teacherError = 'Du kan kun vælge én lærer.';
+    hasError = true;
+  }
+  if (!Array.isArray(this.template.selected) || this.template.selected.length === 0) {
+    this.templateError = 'Du skal vælge en skabelon.';
+    hasError = true;
+  }
+  if (this.template.selected.length > 1) {
+    this.templateError = 'Du kan kun vælge én skabelon.';
+    hasError = true;
+  }
+  if (this.template.selected.length > 0 && !this.template.selected[0].id) {
+    this.templateError = 'Den valgte skabelon mangler et ID.';
+    hasError = true;
+  }
+  if (!this.groupName.trim()) {
+    this.groupNameError = 'Spørgeskema gruppen skal tildeles et navn.';
+    hasError = true;
+  }
+  if (hasError) {
+    return;
+  }
+    
+    const newGroup = {
+      name: this.groupName,
+      templateId: this.template.selected[0].id,
+      studentIds: this.student.selected.map(s => s.id),
+      teacherIds: this.teacher.selected.map(t => t.id)
+    };
+    this.activeService.createActiveQuestionnaireGroup(newGroup).subscribe(() => {
+      alert('Spørgeskema-gruppe oprettet!');
       this.backToListEvent.emit();
     });
   }
+
 
   onBackToList(): void {
     this.backToListEvent.emit();

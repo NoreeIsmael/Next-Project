@@ -6,7 +6,6 @@ using Microsoft.AspNetCore.Authentication.JwtBearer;
 using API.Utils;
 using Microsoft.OpenApi.Models;
 using Logging.Extensions;
-using Settings.Default;
 using Database.Repository;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -14,8 +13,10 @@ using Microsoft.AspNetCore.Mvc.ApplicationModels;
 using System.Reflection;
 using Database.Interfaces;
 using API.Interfaces;
-using Microsoft.Extensions.Caching.Memory;
 using System.Net;
+using API.Services.Authentication;
+using System.Text.Json.Serialization;
+using Serilog;
 
 const string settingsFile = "config.json";
 
@@ -27,31 +28,57 @@ if (!settingsHelper.SettingsExists())
 {
     settingsHelper.CreateDefault();
 }
+else
+{
+    settingsHelper.CheckSettingsVersion();
+}
 
 builder.Configuration.AddJsonFile(settingsFile, optional: false, reloadOnChange: true);
 
 builder.Logging.ClearProviders();
 builder.Logging.AddConfiguration(builder.Configuration.GetSection("Logging"));
 builder.Logging.AddConsole();
-builder.Logging.AddFileLogger(configure => builder.Configuration.GetSection("Loggings:FileLogger").Get<DefaultFileLogger>());
-builder.Logging.AddDBLogger(configure => builder.Configuration.GetSection("Loggings:DBLogger").Get<DefaultDBLogger>());
+builder.Logging.AddDBLogger(configure => builder.Configuration.GetSection("Logging:DBLogger"));
 
 // TODO: Check if config version is lower than default, and if it is, "upgrade" the config with any new settings
 
 DatabaseSettings databaseSettings = ConfigurationBinderService.Bind<DatabaseSettings>(builder.Configuration);
 JWTSettings jWTSettings = ConfigurationBinderService.Bind<JWTSettings>(builder.Configuration);
 SystemSettings systemSettings = ConfigurationBinderService.Bind<SystemSettings>(builder.Configuration);
+LoggerSettings loggerSettings = ConfigurationBinderService.Bind<LoggerSettings>(builder.Configuration);
+
+Serilog.ILogger seriLogger = new LoggerConfiguration().ReadFrom.Configuration(builder.Configuration)
+        .WriteTo.File(
+            path: loggerSettings.FileLogger.Path,
+            rollingInterval: loggerSettings.FileLogger.RollingInterval,
+            rollOnFileSizeLimit: loggerSettings.FileLogger.RollOnFileSizeLimit,
+            fileSizeLimitBytes: loggerSettings.FileLogger.FileSizeLimitBytes,
+            retainedFileCountLimit: loggerSettings.FileLogger.RetainedFileCountLimit,
+            shared: loggerSettings.FileLogger.Shared,
+            outputTemplate: "{Timestamp:yyyy-MM-dd HH:mm:ss.fff zzz} [{Level:u3}] [{SourceContext}] {Message:lj}{NewLine}{Exception}"
+        ).CreateLogger();
+
+builder.Logging.AddSerilog(seriLogger);
 
 // Add services to the container.
 
-builder.Services.AddScoped<LdapService>();
+if (builder.Configuration.GetSection("Mock")["UseMockedAuthentication"] == "True")
+{   
+    builder.Services.AddScoped<IAuthenticationBridge, MockedAuthenticationBridge>();
+}
+else
+{
+    builder.Services.AddScoped<IAuthenticationBridge, ActiveDirectoryAuthenticationBridge>();
+}
+
+builder.Services.AddScoped<SystemControllerService>();
 builder.Services.AddScoped<JsonSerializerService>();
-builder.Services.AddScoped<JwtService>();
+builder.Services.AddScoped<IJwtService, JwtService>();
 builder.Services.AddScoped<IUnitOfWork, UnitOfWork>();
-builder.Services.AddScoped<QuestionnaireTemplateService>();
-builder.Services.AddScoped<ActiveQuestionnaireService>();
-builder.Services.AddScoped<UserService>();
-builder.Services.AddSingleton<LdapSessionCacheService>();
+builder.Services.AddScoped<IQuestionnaireTemplateService, QuestionnaireTemplateService>();
+builder.Services.AddScoped<IActiveQuestionnaireService, ActiveQuestionnaireService>();
+builder.Services.AddScoped<IUserService, UserService>();
+builder.Services.AddSingleton<CacheService>();
 builder.Services.AddMemoryCache();
 builder.Services.AddAuthentication(cfg => {
     cfg.DefaultAuthenticateScheme = JwtBearerDefaults.AuthenticationScheme;
@@ -81,6 +108,7 @@ builder.Services.Configure<RouteOptions>(o => {
 });
 
 // Repositories
+builder.Services.AddScoped<IQuestionnaireGroupRepository, QuestionnaireGroupRepository>();
 builder.Services.AddScoped<IQuestionnaireTemplateRepository, QuestionnaireTemplateRepository>();
 builder.Services.AddScoped<IActiveQuestionnaireRepository, ActiveQuestionnaireRepository>();
 builder.Services.AddScoped<IUserRepository, UserRepository>();
@@ -89,7 +117,7 @@ builder.Services.AddScoped<IApplicationLogRepository, ApplicationLogRepository>(
 
 builder.Services.AddControllers(options =>{
     options.Conventions.Add(new RouteTokenTransformerConvention(new SlugifyParameterTransformer()));
-});
+}).AddJsonOptions(options => options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
 
 // Learn more about configuring Swagger/OpenAPI at https://aka.ms/aspnetcore/swashbuckle
 builder.Services.AddEndpointsApiExplorer();
@@ -188,6 +216,7 @@ builder.Services.AddAuthorizationBuilder()
                       .AddPolicy("AdminOnly", policy => policy.RequireRole("admin"))
                       .AddPolicy("TeacherOnly", policy => policy.RequireRole("teacher"))
                       .AddPolicy("StudentOnly", policy => policy.RequireRole("student"))
+                      .AddPolicy("AdminAndTeacherOnly", policy => policy.RequireRole("admin", "teacher"))
                       .AddPolicy("StudentAndTeacherOnly", policy => policy.RequireRole("student", "teacher"));
 
 
@@ -211,9 +240,15 @@ using (IServiceScope scope = app.Services.CreateScope())
             {
                 context.Database.Migrate();
             }
+            else if (!databaseCreator.Exists())
+            {
+                logger.LogInformation("Database does not exist, creating it...");
+                databaseCreator.Create();
+                context.Database.Migrate();
+            }
             else
             {
-                logger.LogInformation("Waiting for database to be created/migrated... ({attempt}/{max_attempts})", attempt + 1, max_attempts);
+                logger.LogWarning("Waiting for database to be created/migrated... ({attempt}/{max_attempts})", attempt + 1, max_attempts);
                 Thread.Sleep(TimeSpan.FromSeconds(30));
                 if (attempt == max_attempts - 1)
                 {

@@ -11,6 +11,14 @@ public class Context : DbContext
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+
+        modelBuilder.Entity<QuestionnaireGroupModel>(e => {
+            e.HasMany(g => g.Questionnaires)
+            .WithOne(q => q.Group)
+            .HasForeignKey(q => q.GroupId)
+            .OnDelete(DeleteBehavior.Cascade); // Or NoAction, as you prefer
+        });
+        
         // QuestionnaireTemplate
         modelBuilder.Entity<QuestionnaireTemplateModel>(e => {
             e.Property(q => q.CreatedAt).HasDefaultValueSql("SYSUTCDATETIME()");
@@ -77,6 +85,15 @@ public class Context : DbContext
             .OnDelete(DeleteBehavior.Cascade);
         });
 
+                // ActiveQuestionnaireResponseBaseModel
+        modelBuilder.Entity<ActiveQuestionnaireResponseBaseModel>(e => {
+            // Configure the relationship to QuestionnaireTemplateQuestion with NoAction
+            e.HasOne(r => r.Question)
+            .WithMany()
+            .HasForeignKey(r => r.QuestionFK)
+            .OnDelete(DeleteBehavior.NoAction);
+        });
+
         // UserModel
         modelBuilder.Entity<UserBaseModel>(e => {
             e.Property(u => u.PrimaryRole)
@@ -95,40 +112,25 @@ public class Context : DbContext
             .HasDefaultValueSql("SYSUTCDATETIME()");
         });
 
-        QuestionnaireTemplateModel? defaultTemplate = DefaultDataSeeder.SeedQuestionnaireTemplate();
-
-        if (defaultTemplate is not null)
-        {
-            // Seeding doesn't allow relationships in the entity
-            // so we first seed each entity in the relationships
-            // and link them by their foreign keys, and then remove
-            // them from the entity.
-            foreach (QuestionnaireQuestionModel question in defaultTemplate.Questions)
-            {
-                modelBuilder.Entity<QuestionnaireOptionModel>().HasData(question.Options);
-                question.Options = [];
-            }
-            
-            modelBuilder.Entity<QuestionnaireQuestionModel>().HasData(defaultTemplate.Questions);
-
-            defaultTemplate.Questions = [];
-
-            modelBuilder.Entity<QuestionnaireTemplateModel>().HasData(defaultTemplate);
-        }
+        // Initialize all data seeders
+        SeederHelper seederHelper = new(modelBuilder);
+        seederHelper.Seed();
 
         base.OnModelCreating(modelBuilder);
     }
+    // Changed internal to public for unitTest 
+    public DbSet<QuestionnaireTemplateModel> QuestionnaireTemplates { get; set; }
+    public DbSet<QuestionnaireQuestionModel> QuestionnaireQuestions { get; set; }
+    public DbSet<QuestionnaireOptionModel> QuestionnaireOptions { get; set; }
+    public DbSet<ActiveQuestionnaireModel> ActiveQuestionnaires { get; set; }
+    public DbSet<ActiveQuestionnaireResponseBaseModel> ActiveQuestionnaireResponses { get; set; }
+    public DbSet<ActiveQuestionnaireStudentResponseModel> ActiveQuestionnaireStudentResponses { get; set; }
+    public DbSet<ActiveQuestionnaireTeacherResponseModel> ActiveQuestionnaireTeacherResponses { get; set; }
+    public DbSet<UserBaseModel> Users { get; set; }
+    public DbSet<StudentModel> Students { get; set; }
+    public DbSet<TeacherModel> Teachers { get; set; }
+    public DbSet<TrackedRefreshTokenModel> RevokedRefreshTokens { get; set; }
+    public DbSet<ApplicationLogsModel> ApplicationLogs { get; set; }
+    public DbSet<QuestionnaireGroupModel> QuestionnaireGroups { get; set; }
 
-    internal DbSet<QuestionnaireTemplateModel> QuestionnaireTemplates { get; set; }
-    internal DbSet<QuestionnaireQuestionModel> QuestionnaireQuestions { get; set; }
-    internal DbSet<QuestionnaireOptionModel> QuestionnaireOptions { get; set; }
-    internal DbSet<ActiveQuestionnaireModel> ActiveQuestionnaires { get; set; }
-    internal DbSet<ActiveQuestionnaireResponseBaseModel> ActiveQuestionnaireResponses { get; set; }
-    internal DbSet<ActiveQuestionnaireStudentResponseModel> ActiveQuestionnaireStudentResponses { get; set; }
-    internal DbSet<ActiveQuestionnaireTeacherResponseModel> ActiveQuestionnaireTeacherResponses { get; set; }
-    internal DbSet<UserBaseModel> Users { get; set; }
-    internal DbSet<StudentModel> Students { get; set; }
-    internal DbSet<TeacherModel> Teachers { get; set; }
-    internal DbSet<TrackedRefreshTokenModel> RevokedRefreshTokens { get; set; }
-    internal DbSet<ApplicationLogsModel> ApplicationLogs { get; set; }
 }
